@@ -1,0 +1,42 @@
+name: 🎧 Sync ListenBrainz counts
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: 'Rebuild the whole history from scratch'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: listenbrainz-counts
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Sync listens
+        run: node .github/scripts/sync-listens.mjs
+        env:
+          LB_USER: cwxesx
+          REBUILD: ${{ inputs.rebuild }}
+          # LB_TOKEN: ${{ secrets.LB_TOKEN }}   # optional
+
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/listenbrainz-counts.json
+          git diff --cached --quiet || (git commit -m "Update ListenBrainz counts" && git push)
