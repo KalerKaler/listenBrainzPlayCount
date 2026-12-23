@@ -21,19 +21,37 @@ const startTs = db.lastTs;
 let pageSize = startTs ? 100 : 1000;   // incremental: small page; full build: try big pages, fall back to 100
 let maxTs, newest = db.lastTs, added = 0, requests = 0, done = false;
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Retries network errors (ECONNRESET, TLS drops, timeouts), 5xx and 429 with backoff.
+async function fetchRetry(url, opts, tries = 6) {
+  for (let i = 0; i < tries; i++) {
+    const last = i === tries - 1;
+    try {
+      requests++;
+      const res = await fetch(url, { ...opts, signal: AbortSignal.timeout(30000) });
+      if (res.status === 429) {
+        if (last) return res;
+        await sleep((Number(res.headers.get("x-ratelimit-reset-in") ?? 5) + 1) * 1000);
+        continue;
+      }
+      if (res.status < 500 || last) return res;      // success, 4xx, or out of retries
+      console.warn(`ListenBrainz ${res.status}, retry ${i + 1}/${tries - 1}`);
+    } catch (err) {
+      if (last) throw err;
+      console.warn(`Network error (${err.cause?.code ?? err.message}), retry ${i + 1}/${tries - 1}`);
+    }
+    await sleep(2 ** i * 1000 + Math.random() * 500);   // 1s, 2s, 4s, 8s, 16s...
+  }
+}
+
 async function page() {
   while (true) {
     const url = `${API}/user/${encodeURIComponent(USER)}/listens?count=${pageSize}${maxTs ? `&max_ts=${maxTs}` : ""}`;
-    requests++;
-    const res = await fetch(url, { headers });
-    if (res.status === 429) {                       // rate limited: wait and retry
-      const wait = Number(res.headers.get("x-ratelimit-reset-in") ?? 5) + 1;
-      await new Promise((r) => setTimeout(r, wait * 1000));
-      continue;
-    }
-    if (!res.ok && pageSize > 100) { pageSize = 100; continue; }
-    if (!res.ok) throw new Error(`ListenBrainz ${res.status}`);
+    const res = await fetchRetry(url, { headers });
+    if (res.status === 400 && pageSize > 100) { pageSize = 100; continue; }   // big page size not allowed
     if (res.status === 204) return [];
+    if (!res.ok) throw new Error(`ListenBrainz ${res.status}`);
     return (await res.json()).payload.listens;
   }
 }
